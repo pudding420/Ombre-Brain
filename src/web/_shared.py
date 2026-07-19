@@ -1080,6 +1080,13 @@ def _create_session_for_credential(proof: CredentialProof) -> str | None:
 
 
 def _is_authenticated(request: Request) -> bool:
+    # 令牌旁路(companion 内嵌免密):iOS ITP 拦 iframe 第三方 cookie=每次重贴密码。改走 header/查询串带长随机
+    # 令牌(OMBRE_DASHBOARD_URL_TOKEN),不依赖 cookie=绕开 ITP;env 未设=旁路关、行为不变。companion 定制补丁。
+    _url_token = os.environ.get("OMBRE_DASHBOARD_URL_TOKEN", "")
+    if _url_token:
+        _supplied = request.headers.get("x-ombre-token") or request.query_params.get("k") or ""
+        if _supplied and hmac.compare_digest(_supplied, _url_token):
+            return True
     token = request.cookies.get("ombre_session")
     if not token:
         return False

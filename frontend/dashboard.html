@@ -4,6 +4,25 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <meta name="referrer" content="no-referrer">
+<script>
+/* companion 内嵌免密:URL 带 ?k=令牌时给同源请求补 X-Ombre-Token 头,服务端据此放行、不弹密码;
+   不依赖 cookie=绕开 iOS ITP 拦 iframe 第三方 cookie。no-referrer 防 k 泄漏。companion 定制补丁。 */
+(function () {
+  try {
+    var k = new URLSearchParams(location.search).get('k');
+    if (!k) return;
+    var _f = window.fetch.bind(window);
+    window.fetch = function (input, init) {
+      init = init || {};
+      var url = typeof input === 'string' ? input : (input && input.url) || '';
+      var sameOrigin = url.indexOf(location.origin) === 0 || url.charAt(0) === '/' || !/^[a-z]+:/i.test(url);
+      if (sameOrigin) { var h = new Headers(init.headers || {}); h.set('X-Ombre-Token', k); init.headers = h; }
+      return _f(input, init);
+    };
+  } catch (e) {}
+})();
+</script>
+<meta name="referrer" content="no-referrer">
 <title>Ombre Brain</title>
 <meta name="theme-color" content="#B85C3C">
 <link rel="icon" type="image/svg+xml" href="/static/favicon.svg">
