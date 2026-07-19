@@ -193,6 +193,7 @@ async def letter_read(
     author: Optional[str] = "",
     date_from: Optional[str] = "",
     date_to: Optional[str] = "",
+    include_sealed: Optional[bool] = False,
 ) -> str:
     if query is None:
         query = ""
@@ -204,6 +205,8 @@ async def letter_read(
         date_from = ""
     if date_to is None:
         date_to = ""
+    if include_sealed is None:
+        include_sealed = False
     query_err = check_query_size(query)
     if query_err:
         return query_err
@@ -219,7 +222,10 @@ async def letter_read(
     except (TypeError, ValueError, OverflowError):
         limit = 10
     try:
-        all_b = await rt.bucket_mgr.list_all(include_archive=False)
+        all_b = await rt.bucket_mgr.list_all(
+            include_archive=False,
+            include_sealed=bool(include_sealed),
+        )
     except Exception as e:
         return f"读取信件失败: {e}"
     letters = [b for b in all_b if b["metadata"].get("type") == "letter"]

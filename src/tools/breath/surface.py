@@ -60,9 +60,17 @@ def _budget_notice(*, omitted: int, used: int, limit: int) -> str:
     return _BUDGET_NOTICE.format(omitted=omitted, used=used, limit=limit)
 
 
-async def surface_default(max_results: int, max_tokens: int, tag_filter: list) -> str:
+async def surface_default(
+    max_results: int,
+    max_tokens: int,
+    tag_filter: list,
+    include_sealed: bool = False,
+) -> str:
     try:
-        all_buckets = await rt.bucket_mgr.list_all(include_archive=False)
+        all_buckets = await rt.bucket_mgr.list_all(
+            include_archive=False,
+            include_sealed=include_sealed,
+        )
     except Exception as e:
         rt.logger.error(f"Failed to list buckets for surfacing / 浮现列桶失败: {e}")
         return "记忆系统暂时无法访问。"

@@ -25,12 +25,14 @@ trace 是 OB 唯一的「写元数据」入口，承接所有桶字段更新和�
                      tags, resolved, pinned, digested, content, delete,
                      status, weight, dont_surface, why_remembered,
                      meaning_append, meaning_replace, media_append, media_replace,
-                     hard_delete, delete_reason, old_str, new_str) → str
+                     sealed, trigger_date, trigger_handled, hard_delete,
+                     delete_reason, old_str, new_str) → str
 ========================================
 """
 
 import math
 from contextlib import AsyncExitStack
+from datetime import datetime
 from typing import Optional
 
 from ombrebrain.domain.memory_messages import resolved_hint
@@ -68,6 +70,9 @@ async def trace_core(
     meaning_replace: Optional[list] = None,
     media_append: Optional[list | str] = None,
     media_replace: Optional[list | str] = None,
+    sealed: Optional[int] = -1,
+    trigger_date: Optional[str] = "",
+    trigger_handled: Optional[int] = -1,
     hard_delete: Optional[bool] = False,
     delete_reason: Optional[str] = "",
     old_str: Optional[str] = "",
@@ -108,6 +113,12 @@ async def trace_core(
         meaning_append = ""
     if media_append is None:
         media_append = []
+    if sealed is None:
+        sealed = -1
+    if trigger_date is None:
+        trigger_date = ""
+    if trigger_handled is None:
+        trigger_handled = -1
     new_str_provided = new_str is not None
     old_str = "" if old_str is None else str(old_str)
     new_str = "" if new_str is None else str(new_str)
@@ -116,6 +127,7 @@ async def trace_core(
     domain = str(domain)
     tags = str(tags)
     status = str(status)
+    trigger_date = str(trigger_date).strip()
     why_remembered = str(why_remembered)
     meaning_append = str(meaning_append)
     delete = parse_bool(delete, default=False)
@@ -143,6 +155,8 @@ async def trace_core(
     pinned = _safe_int(pinned, -1)
     digested = _safe_int(digested, -1)
     dont_surface = _safe_int(dont_surface, -1)
+    sealed = _safe_int(sealed, -1)
+    trigger_handled = _safe_int(trigger_handled, -1)
 
     metadata_err = check_metadata_size(
         bucket_id=bucket_id,
@@ -150,6 +164,7 @@ async def trace_core(
         domain=domain,
         tags=tags,
         status=status,
+        trigger_date=trigger_date,
         why_remembered=why_remembered,
         meaning_append=meaning_append,
         delete_reason=delete_reason,
@@ -178,6 +193,9 @@ async def trace_core(
         "status": status,
         "weight": weight,
         "dont_surface": dont_surface,
+        "sealed": sealed,
+        "trigger_date": trigger_date,
+        "trigger_handled": trigger_handled,
         "why_remembered_length": len(why_remembered or ""),
     })
 
@@ -202,6 +220,11 @@ async def trace_core(
         )
     if patch_args_supplied and old_str == new_str:
         return "old_str 与 new_str 完全相同，没有内容需要替换；本次未修改。"
+    if trigger_date and trigger_date != "\\clear":
+        try:
+            datetime.strptime(trigger_date, "%Y-%m-%d")
+        except ValueError:
+            return "trigger_date 必须是 YYYY-MM-DD，或传 \"\\clear\" 清除；本次未修改。"
 
     # --- Delete 模式（F-10：普通记忆只允许软删除/归档）---
     if hard_delete and delete:
@@ -238,14 +261,20 @@ async def trace_core(
         success = await rt.bucket_mgr.delete(bucket_id)
         return f"已将记忆桶存入档案（不可在日常召回中浮现）: {bucket_id}" if success else f"未找到记忆桶: {bucket_id}"
 
-    bucket = await rt.bucket_mgr.get(bucket_id)
+    bucket = await rt.bucket_mgr.get(bucket_id, include_sealed=True)
     if not bucket:
         return f"未找到记忆桶: {bucket_id}"
 
     meta = bucket.get("metadata", {})
     current_pinned = parse_bool(meta.get("pinned"), default=False)
+    current_sealed = parse_bool(meta.get("sealed"), default=False)
     protected = parse_bool(meta.get("protected"), default=False)
     unpinning_now = pinned == 0 and current_pinned
+    if pinned == 1 and (current_sealed or sealed == 1):
+        return (
+            f"记忆桶 {bucket_id} 已封存或本次将封存，sealed 与 pinned 互斥；"
+            "请先 trace(bucket_id, sealed=0) 解封后再 pinned=1。"
+        )
     if (
         1 <= importance <= 10
         and (current_pinned or protected)
@@ -264,6 +293,9 @@ async def trace_core(
     current_type = str(meta.get("type") or "dynamic").strip().lower()
     pin_state_changed = pinned in (0, 1) and bool(pinned) != current_pinned
     final_pinned = bool(pinned) if pinned in (0, 1) else current_pinned
+    final_sealed = bool(sealed) if sealed in (0, 1) else current_sealed
+    if final_sealed:
+        final_pinned = False
     final_type = current_type
     if pinned == 1:
         final_type = "permanent"
@@ -322,7 +354,7 @@ async def trace_core(
             await quota_stack.enter_async_context(_quota_turn("high_importance"))
 
         if need_pinned_lock or needs_high_importance_lock:
-            locked_bucket = await rt.bucket_mgr.get(bucket_id)
+            locked_bucket = await rt.bucket_mgr.get(bucket_id, include_sealed=True)
             if not locked_bucket:
                 return f"未找到记忆桶: {bucket_id}"
             locked_meta = locked_bucket.get("metadata", {})
@@ -374,6 +406,10 @@ async def trace_core(
                     if err:
                         return err
                 updates["importance"] = 10
+        if sealed in (0, 1):
+            updates["sealed"] = bool(sealed)
+            if sealed == 1:
+                updates["pinned"] = False
         if digested in (0, 1):
             updates["digested"] = bool(digested)
         if content:
@@ -389,6 +425,12 @@ async def trace_core(
             updates["weight"] = float(weight)
         if dont_surface in (0, 1):
             updates["dont_surface"] = bool(dont_surface)
+        if trigger_date:
+            updates["trigger_date"] = "" if trigger_date == "\\clear" else trigger_date
+            if trigger_date != "\\clear" and trigger_handled not in (0, 1):
+                updates["trigger_handled"] = False
+        if trigger_handled in (0, 1):
+            updates["trigger_handled"] = bool(trigger_handled)
         if (
             reserves_high_importance
             and final_importance != requested_importance

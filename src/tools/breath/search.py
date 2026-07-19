@@ -81,6 +81,7 @@ async def surface_search(
     valence: float,
     arousal: float,
     tag_filter: list,
+    include_sealed: bool = False,
 ) -> str:
     domain_filter = [d.strip() for d in domain.split(",") if d.strip()] or None
     q_valence = valence if 0 <= valence <= 1 else None
@@ -93,7 +94,10 @@ async def surface_search(
     # visibility boundary as ordinary search.
     exact_id = query.strip()
     try:
-        exact_bucket = await rt.bucket_mgr.get(exact_id)
+        exact_bucket = await rt.bucket_mgr.get(
+            exact_id,
+            include_sealed=include_sealed,
+        )
     except Exception as exc:
         rt.logger.warning(
             f"breath exact bucket lookup failed; continuing with search: "
@@ -137,6 +141,7 @@ async def surface_search(
             query_valence=q_valence,
             query_arousal=q_arousal,
             vector_scores=vector_scores,
+            include_sealed=include_sealed,
         )
     except Exception as e:
         rt.logger.error(f"Search failed / 检索失败: {e}")
@@ -180,7 +185,10 @@ async def surface_search(
     # --- 检索结果 < 3 时 40% 概率随机浮现 ---
     if not budget_blocked and len(matches) < min(3, max_results) and random.random() < 0.4:
         try:
-            all_buckets = await rt.bucket_mgr.list_all(include_archive=False)
+            all_buckets = await rt.bucket_mgr.list_all(
+                include_archive=False,
+                include_sealed=include_sealed,
+            )
             matched_ids = {b["id"] for b in matches}
             low_weight = [
                 b for b in all_buckets

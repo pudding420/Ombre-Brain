@@ -26,9 +26,96 @@ tools/hold/core.py — hold 普通存入分支（含自动合并）
 """
 
 import asyncio
+import re
 
 from .. import _runtime as rt
 from .._common import merge_or_create, check_duplicate_for, check_plan_resolution
+
+_CONFLICT_SCORE_THRESHOLD = 82.0
+_CONFLICT_TOPK = 5
+_DATE_RE = re.compile(
+    r"\b(?:20\d{2}|19\d{2})[-/.](?:0?[1-9]|1[0-2])[-/.](?:0?[1-9]|[12]\d|3[01])\b"
+)
+_NUMBER_RE = re.compile(r"(?<![\w.])-?\d+(?:\.\d+)?(?:%|[a-zA-Z\u4e00-\u9fff]{0,4})?")
+
+
+def _facts_for_conflict(text: str) -> dict[str, set[str]]:
+    dates = {m.group(0).replace("/", "-").replace(".", "-") for m in _DATE_RE.finditer(text)}
+    without_dates = _DATE_RE.sub(" ", text)
+    numbers = {
+        m.group(0)
+        for m in _NUMBER_RE.finditer(without_dates)
+    }
+    return {"dates": dates, "numbers": numbers}
+
+
+def _conflict_points(new_text: str, old_text: str) -> list[str]:
+    new_facts = _facts_for_conflict(new_text)
+    old_facts = _facts_for_conflict(old_text)
+    points: list[str] = []
+    if new_facts["dates"] and old_facts["dates"] and not (
+        new_facts["dates"] & old_facts["dates"]
+    ):
+        points.append(
+            "日期不一致: 新="
+            + ",".join(sorted(new_facts["dates"])[:3])
+            + " / 旧="
+            + ",".join(sorted(old_facts["dates"])[:3])
+        )
+    if new_facts["numbers"] and old_facts["numbers"] and not (
+        new_facts["numbers"] & old_facts["numbers"]
+    ):
+        points.append(
+            "数字不一致: 新="
+            + ",".join(sorted(new_facts["numbers"])[:4])
+            + " / 旧="
+            + ",".join(sorted(old_facts["numbers"])[:4])
+        )
+    return points
+
+
+async def _detect_hold_conflicts(content: str, domain: list) -> list[dict]:
+    try:
+        candidates = await rt.bucket_mgr.search(
+            content,
+            limit=_CONFLICT_TOPK,
+            domain_filter=domain or None,
+        )
+    except Exception as exc:
+        rt.logger.warning(f"hold conflict scan failed: {exc}")
+        return []
+
+    conflicts: list[dict] = []
+    for bucket in candidates:
+        try:
+            score = float(bucket.get("score") or 0)
+        except (TypeError, ValueError):
+            score = 0.0
+        if score < _CONFLICT_SCORE_THRESHOLD:
+            continue
+        meta = bucket.get("metadata", {}) or {}
+        if meta.get("type") in ("feel", "plan", "letter"):
+            continue
+        points = _conflict_points(content, str(bucket.get("content") or ""))
+        if points:
+            conflicts.append({
+                "id": bucket.get("id", ""),
+                "name": meta.get("name") or bucket.get("id", ""),
+                "points": points,
+            })
+    return conflicts
+
+
+def _format_conflict_warning(conflicts: list[dict]) -> str:
+    if not conflicts:
+        return ""
+    lines = ["⚠️ 可能存在事实冲突，本次未合并旧桶，请人工裁决："]
+    for item in conflicts[:3]:
+        lines.append(
+            f"- 旧桶 {item.get('id')}《{item.get('name')}》: "
+            + "；".join(item.get("points") or [])
+        )
+    return "\n".join(lines)
 
 
 async def store_core(
@@ -41,6 +128,7 @@ async def store_core(
     meaning: str = "",
     media: list | str | None = None,
     test_data: bool = False,
+    trigger_date: str = "",
 ) -> str:
     metadata_fallback = False
     try:
@@ -70,6 +158,7 @@ async def store_core(
     _raw_tags = analysis.get("tags") or []
     all_tags = list(dict.fromkeys((_raw_tags if isinstance(_raw_tags, list) else []) + extra_tags))
     suggested_name = analysis.get("suggested_name", "")
+    conflicts = await _detect_hold_conflicts(content, domain)
 
     result_name, is_merged, embed_warn = await merge_or_create(
         content=content,
@@ -85,6 +174,8 @@ async def store_core(
         meaning=meaning,
         media=media,
         test_data=test_data,
+        trigger_date=trigger_date,
+        skip_merge=bool(conflicts),
     )
 
     action = "合并→" if is_merged else "新建→"
@@ -96,4 +187,7 @@ async def store_core(
         result += f"\n⚠️ {embed_warn}"
     if metadata_fallback:
         result += "\n⚠️ 打标 API 暂不可用：正文已逐字保存，未做任何压缩；元数据暂用本地中性值。"
+    conflict_warning = _format_conflict_warning(conflicts)
+    if conflict_warning:
+        result += "\n" + conflict_warning
     return result

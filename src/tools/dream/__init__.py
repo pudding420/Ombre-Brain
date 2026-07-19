@@ -11,7 +11,7 @@ dream 是「我做一次梦——读最近 N 小时内有变动的所有桶，�
 
 dispatch() 只负责把这三步串起来。
 
-对外暴露：dispatch(window_hours) → str
+对外暴露：dispatch(window_hours, include_sealed) → str
 ========================================
 """
 
@@ -23,11 +23,19 @@ from .hints import build_connection_hint, build_crystal_hint
 from .output import format_dream_output
 
 
-async def dispatch(window_hours: Optional[int] = 48) -> str:
+async def dispatch(
+    window_hours: Optional[int] = 48,
+    include_sealed: Optional[bool] = False,
+) -> str:
     await rt.decay_engine.ensure_started()
+    if include_sealed is None:
+        include_sealed = False
 
     try:
-        all_buckets = await rt.bucket_mgr.list_all(include_archive=False)
+        all_buckets = await rt.bucket_mgr.list_all(
+            include_archive=False,
+            include_sealed=bool(include_sealed),
+        )
     except Exception as e:
         rt.logger.error(f"Dream failed to list buckets: {e}")
         return "记忆系统暂时无法访问。"

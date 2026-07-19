@@ -17,11 +17,13 @@ core（普通存入 + 自动合并）。
 - 不返回结构化数据，统一返回供模型阅读的中文短句
 
 对外暴露：dispatch(content, tags, importance, pinned, feel, source_bucket,
-                   valence, arousal, why_remembered, meaning, media) → str
+                   valence, arousal, why_remembered, meaning, media,
+                   trigger_date) → str
 ========================================
 """
 
 from typing import Optional
+from datetime import datetime
 
 from utils import parse_bool
 
@@ -49,6 +51,7 @@ async def dispatch(
     meaning: Optional[str] = "",
     media: Optional[list | str] = None,
     test_data: Optional[bool] = False,
+    trigger_date: Optional[str] = "",
 ) -> str:
     content = "" if content is None else str(content)
     if tags is None:
@@ -71,6 +74,9 @@ async def dispatch(
     if meaning is None:
         meaning = ""
     meaning = str(meaning).strip()
+    if trigger_date is None:
+        trigger_date = ""
+    trigger_date = str(trigger_date).strip()
     test_data = parse_bool(test_data, default=False)
     if test_data and (pinned or feel):
         return "测试数据不能创建为 pinned 或 feel；请使用普通测试桶。"
@@ -92,6 +98,7 @@ async def dispatch(
         source_bucket=source_bucket,
         why_remembered=why_remembered,
         meaning=meaning,
+        trigger_date=trigger_date,
     )
     if metadata_err:
         return metadata_err
@@ -112,6 +119,11 @@ async def dispatch(
 
     if not content or not content.strip():
         return "内容为空，无法存储。"
+    if trigger_date:
+        try:
+            datetime.strptime(trigger_date, "%Y-%m-%d")
+        except ValueError:
+            return "trigger_date 必须是 YYYY-MM-DD；本次未存入。"
 
     err = check_content_size(content)
     if err:
@@ -171,6 +183,7 @@ async def dispatch(
             why_remembered=why_remembered,
             meaning=meaning,
             media=media,
+            trigger_date=trigger_date,
         )
         return result
 
@@ -183,6 +196,7 @@ async def dispatch(
             why_remembered=why_remembered,
             meaning=meaning,
             media=media,
+            trigger_date=trigger_date,
         )
         return result
 
@@ -196,5 +210,6 @@ async def dispatch(
         meaning=meaning,
         media=media,
         test_data=test_data,
+        trigger_date=trigger_date,
     )
     return result

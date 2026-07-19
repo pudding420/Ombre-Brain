@@ -334,6 +334,7 @@ _METADATA_TEXT_LIMITS = {
     "letter_date": 64,
     "why_remembered": _WHY_REMEMBERED_MAX,
     "triggered_by": _TRIGGERED_BY_MAX,
+    "trigger_date": 10,
     "source_tool": _SOURCE_TOOL_MAX,
     "grow_batch_id": _GROW_BATCH_ID_MAX,
     "last_merged_by": _SOURCE_TOOL_MAX,
@@ -372,6 +373,33 @@ def _clamp01(value, default: float) -> float:
     if not math.isfinite(numeric):
         return default
     return max(0.0, min(1.0, numeric))
+
+
+def _is_sealed_metadata(metadata: dict | None) -> bool:
+    """Whether a bucket is sealed and hidden from ordinary read paths."""
+    if not isinstance(metadata, dict):
+        return False
+    return parse_bool(metadata.get("sealed"), default=False)
+
+
+def _filter_sealed_buckets(buckets: list[dict], include_sealed: bool) -> list[dict]:
+    if include_sealed:
+        return buckets
+    return [
+        bucket for bucket in buckets
+        if not _is_sealed_metadata(bucket.get("metadata", {}))
+    ]
+
+
+def _normalize_trigger_date(value: object) -> str:
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    try:
+        datetime.strptime(text, "%Y-%m-%d")
+    except ValueError:
+        return ""
+    return text
 
 
 class BucketManager:
@@ -1024,6 +1052,7 @@ class BucketManager:
         meaning: str = "",
         media: Any = None,
         test_data: bool = False,
+        trigger_date: str = "",
     ) -> str:
         """
         Create a new memory bucket, return bucket ID.
@@ -1135,6 +1164,10 @@ class BucketManager:
         # triggered_by = 触发这条 feel 的源 bucket_id。1.9 会做 UI 联动。
         if triggered_by:
             metadata["triggered_by"] = str(triggered_by).strip()[:_TRIGGERED_BY_MAX]
+        normalized_trigger_date = _normalize_trigger_date(trigger_date)
+        if normalized_trigger_date:
+            metadata["trigger_date"] = normalized_trigger_date
+            metadata["trigger_handled"] = False
         # --- Miss: meaning / media —— 我自己觉得这条记忆为什么值得被想起 ---
         # meaning 是 list[str]：新建时只有一条（这次 hold 传入的那句）；后续
         # 每次 hold/trace 追加都会往这个列表里继续加。media 是不透明的外部引用列表。
@@ -1314,7 +1347,11 @@ class BucketManager:
     # 读取桶内容
     # Returns {"id", "metadata", "content", "path"} or None
     # ---------------------------------------------------------
-    async def get(self, bucket_id: str) -> Optional[dict]:
+    async def get(
+        self,
+        bucket_id: str,
+        include_sealed: bool = False,
+    ) -> Optional[dict]:
         """
         Read a single bucket by ID.
         根据 ID 读取单个桶。
@@ -1329,12 +1366,15 @@ class BucketManager:
         # F-10: 软删除的桶不应通过 get() 可见
         if data and data.get("metadata", {}).get("deleted_at"):
             return None
+        if data and _is_sealed_metadata(data.get("metadata", {})) and not include_sealed:
+            return None
         return data
 
     def find_exact_content(
         self,
         content: str,
         domain_filter: Optional[list[str]] = None,
+        include_sealed: bool = False,
     ) -> Optional[dict]:
         """Read Markdown directly for an exact match, bypassing derived caches."""
         expected = self._sanitize_text(content)
@@ -1349,6 +1389,8 @@ class BucketManager:
                 continue
             metadata = bucket.get("metadata", {})
             if metadata.get("deleted_at"):
+                continue
+            if _is_sealed_metadata(metadata) and not include_sealed:
                 continue
             domains = metadata.get("domain") or []
             if isinstance(domains, str):
@@ -1723,6 +1765,8 @@ class BucketManager:
             "dont_surface",
             "first_of_kind",
             "anchor",
+            "sealed",
+            "trigger_handled",
         ):
             if field in kwargs:
                 kwargs[field] = parse_bool(kwargs[field])
@@ -1742,6 +1786,8 @@ class BucketManager:
                 max_items=_MAX_DOMAINS,
                 max_chars=_MAX_DOMAIN_CHARS,
             ) or [_DEFAULT_DOMAIN_NAME]
+        if "trigger_date" in kwargs:
+            kwargs["trigger_date"] = _normalize_trigger_date(kwargs["trigger_date"])
         if "media" in kwargs:
             # Miss: media 是整体覆盖写入（trace 的 media_replace）。传空列表即清空该字段。
             kwargs["media"] = self._normalize_media(
@@ -1771,6 +1817,13 @@ class BucketManager:
         # successful edit.
         was_pinned = parse_bool(post.get("pinned", False), default=False)
         is_protected = parse_bool(post.get("protected", False), default=False)
+        current_sealed = parse_bool(post.get("sealed"), default=False)
+        will_be_sealed = parse_bool(
+            kwargs.get("sealed", current_sealed), default=current_sealed
+        )
+        if will_be_sealed:
+            kwargs["pinned"] = False
+            kwargs["sealed"] = True
         current_type = str(post.get("type") or "dynamic").strip().lower()
         if (
             current_type == "archived"
@@ -1789,6 +1842,12 @@ class BucketManager:
         will_be_pinned = parse_bool(
             kwargs.get("pinned", was_pinned), default=was_pinned
         )
+        if will_be_pinned and will_be_sealed:
+            logger.warning(
+                "update() rejected pinned+sealed transition bucket=%s",
+                bucket_id,
+            )
+            return False
 
         requested_type: str | None = None
         if "type" in kwargs:
@@ -1863,6 +1922,13 @@ class BucketManager:
             if kwargs["pinned"]:
                 post["importance"] = _PINNED_IMPORTANCE  # pinned → lock importance to 10
                 post.metadata.pop("anchor", None)  # pinned 与 anchor 互斥：钉为核心准则即清除坐标系标记
+        if "sealed" in kwargs:
+            if kwargs["sealed"]:
+                post["sealed"] = True
+                post["pinned"] = False
+                post.metadata.pop("anchor", None)
+            else:
+                post.metadata.pop("sealed", None)
         if "digested" in kwargs:
             post["digested"] = kwargs["digested"]
         if "model_valence" in kwargs:
@@ -1893,6 +1959,14 @@ class BucketManager:
             if isinstance(existing_meaning, str):
                 existing_meaning = [existing_meaning]
             post["meaning"] = (list(existing_meaning) + [kwargs["meaning_append"]])[:_MEANING_LIST_MAX_ITEMS]
+        if "trigger_date" in kwargs:
+            if kwargs["trigger_date"]:
+                post["trigger_date"] = kwargs["trigger_date"]
+                if "trigger_handled" not in kwargs and "trigger_handled" not in post.metadata:
+                    post["trigger_handled"] = False
+            else:
+                post.metadata.pop("trigger_date", None)
+                post.metadata.pop("trigger_handled", None)
         # --- Pass-through fields for plan/letter lifecycle ---
         # --- plan/letter/iter1.7 生命周期相关字段直接透传到 frontmatter ---
         # 这一组字段没有「校验/转换」逻辑，给什么写什么。新增字段往这个元组里加即可。
@@ -1904,7 +1978,7 @@ class BucketManager:
                   # iter 1.8 新增字段。除 weight 外全部透传不转换。
                   # weight 在 plan 上才有意义；这里不在这个循环里校验类型，由上层 server.py 保证传入范围。
                   "why_remembered", "dont_surface", "first_of_kind",
-                  "weight", "triggered_by",
+                  "weight", "triggered_by", "trigger_handled",
                   # iter 2.0 新增 anchor。bool 字段，不参与评分，硬上限 24。
                   # 上限校验在下面 anchor 分支里做（False→True 切换时计数），
                   # set_anchor() 仍是首选入口，update() 只是兜底兼容批量迁移脚本。
@@ -2343,6 +2417,7 @@ class BucketManager:
         query_valence: Optional[float] = None,
         query_arousal: Optional[float] = None,
         vector_scores: Optional[dict[str, float]] = None,
+        include_sealed: bool = False,
     ) -> list[dict]:
         """
         Multi-dimensional indexed search for memory buckets.
@@ -2357,7 +2432,10 @@ class BucketManager:
         limit = limit or self.max_results
         # 字面召回：把查询原样（小写、去空白）留作子串匹配，保证显式搜的词必被召回
         q_norm = query.strip().lower()
-        all_buckets = await self.list_all(include_archive=False)
+        all_buckets = await self.list_all(
+            include_archive=False,
+            include_sealed=include_sealed,
+        )
 
         if not all_buckets:
             return []
@@ -2646,6 +2724,8 @@ class BucketManager:
             if not bucket:
                 continue
             meta = bucket.get("metadata", {})
+            if _is_sealed_metadata(meta):
+                continue
             if meta.get("triggered_by") == source_bucket_id:
                 results.append({
                     "id": bucket["id"],
@@ -2655,7 +2735,11 @@ class BucketManager:
         results.sort(key=lambda x: x.get("created", ""), reverse=True)
         return results
 
-    async def list_all(self, include_archive: bool = False) -> list[dict]:
+    async def list_all(
+        self,
+        include_archive: bool = False,
+        include_sealed: bool = False,
+    ) -> list[dict]:
         """
         Recursively walk directories (including domain subdirs), list all buckets.
         递归遍历目录（含域子目录），列出所有记忆桶。
@@ -2667,7 +2751,7 @@ class BucketManager:
                 bucket = self._load_bucket(file_path)
                 if bucket:
                     buckets.append(bucket)
-            return buckets
+            return _filter_sealed_buckets(buckets, include_sealed)
 
         # Active buckets use a parsed cache, but Obsidian/Git/manual edits may
         # bypass BucketManager.  The build mutex is cross-loop; the short state
@@ -2688,7 +2772,10 @@ class BucketManager:
                             >= self.external_change_poll_seconds
                         )
                         if not poll_due:
-                            return [dict(bucket) for bucket in cached]
+                            return _filter_sealed_buckets(
+                                [dict(bucket) for bucket in cached],
+                                include_sealed,
+                            )
                         cached_state = dict(self._active_file_state)
                     else:
                         poll_due = False
@@ -2704,7 +2791,10 @@ class BucketManager:
                         if current_state == cached_state:
                             current_cache = self._active_cache
                             if current_cache is not None:
-                                return [dict(bucket) for bucket in current_cache]
+                                return _filter_sealed_buckets(
+                                    [dict(bucket) for bucket in current_cache],
+                                    include_sealed,
+                                )
                             continue
 
                         previous_cache = [dict(bucket) for bucket in cached]
@@ -2746,13 +2836,13 @@ class BucketManager:
 
                 if previous_cache is not None:
                     self._reconcile_external_changes(previous_cache, buckets)
-                return buckets
+                return _filter_sealed_buckets(buckets, include_sealed)
 
     # ---------------------------------------------------------
     # Statistics (counts per category + total size)
     # 统计信息（各分类桶数量 + 总体积）
     # ---------------------------------------------------------
-    async def get_stats(self) -> dict:
+    async def get_stats(self, include_sealed: bool = False) -> dict:
         """
         Return memory bucket statistics (including domain subdirs).
         返回记忆桶的统计数据。
@@ -2781,8 +2871,13 @@ class BucketManager:
             for root, _, files in os.walk(subdir):
                 for f in files:
                     if f.endswith(".md"):
-                        stats[key] += 1
                         fpath = os.path.join(root, f)
+                        bucket = self._load_bucket(fpath)
+                        if bucket and not include_sealed and _is_sealed_metadata(
+                            bucket.get("metadata", {})
+                        ):
+                            continue
+                        stats[key] += 1
                         try:
                             stats["total_size_kb"] += os.path.getsize(fpath) / 1024
                         except OSError:
@@ -2874,6 +2969,8 @@ class BucketManager:
         for _root, _fname, full_path in self._iter_md_files(self._active_dirs):
             try:
                 post = frontmatter.load(full_path)
+                if _is_sealed_metadata(dict(post.metadata)):
+                    continue
                 for t in list(post.get("tags") or []):  # type: ignore[call-overload]
                     if t:
                         tags.add(str(t))

@@ -33,11 +33,14 @@ async def i_core(
     aspect: Optional[str] = "",
     read: Optional[bool] = False,
     limit: Optional[int] = 20,
+    include_sealed: Optional[bool] = False,
 ) -> str:
     content = "" if content is None else str(content)
     aspect = "" if aspect is None else str(aspect)
     if read is None:
         read = False
+    if include_sealed is None:
+        include_sealed = False
     try:
         limit = max(1, min(100, int(limit if limit is not None else 20)))
     except (TypeError, ValueError, OverflowError):
@@ -54,7 +57,7 @@ async def i_core(
     await rt.decay_engine.ensure_started()
 
     if read or not content.strip():
-        return await _read_i(limit)
+        return await _read_i(limit, include_sealed=bool(include_sealed))
     if aspect and aspect not in _VALID_ASPECTS:
         choices = ", ".join(sorted(_VALID_ASPECTS))
         return f"aspect 无效：{aspect}。可选值: {choices}"
@@ -95,9 +98,12 @@ async def _write_i(content: str, aspect: str) -> str:
     return f"🪞I {aspect_label}→{bucket_id}"
 
 
-async def _read_i(limit: int) -> str:
+async def _read_i(limit: int, include_sealed: bool = False) -> str:
     try:
-        all_buckets = await rt.bucket_mgr.list_all(include_archive=False)
+        all_buckets = await rt.bucket_mgr.list_all(
+            include_archive=False,
+            include_sealed=include_sealed,
+        )
     except Exception as e:
         return f"读取失败: {e}"
 

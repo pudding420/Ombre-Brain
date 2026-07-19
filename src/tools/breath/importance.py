@@ -110,9 +110,17 @@ def _select_importance_buckets(buckets: list[dict], importance_min: int, limit: 
     return sorted(selected, key=_importance_sort_key, reverse=True)
 
 
-async def surface_by_importance(importance_min: int, max_tokens: int, tag_filter: list) -> str:
+async def surface_by_importance(
+    importance_min: int,
+    max_tokens: int,
+    tag_filter: list,
+    include_sealed: bool = False,
+) -> str:
     try:
-        all_buckets = await rt.bucket_mgr.list_all(include_archive=False)
+        all_buckets = await rt.bucket_mgr.list_all(
+            include_archive=False,
+            include_sealed=include_sealed,
+        )
     except Exception as e:
         return f"记忆系统暂时无法访问: {e}"
     canonical_buckets = _deduplicate_buckets(all_buckets)

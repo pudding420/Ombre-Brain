@@ -23,9 +23,12 @@ from .. import _runtime as rt
 from ._verbatim import render_stored_bucket
 
 
-async def surface_feels(max_tokens: int) -> str:
+async def surface_feels(max_tokens: int, include_sealed: bool = False) -> str:
     try:
-        all_buckets = await rt.bucket_mgr.list_all(include_archive=False)
+        all_buckets = await rt.bucket_mgr.list_all(
+            include_archive=False,
+            include_sealed=include_sealed,
+        )
         feels = [b for b in all_buckets if b.get("metadata", {}).get("type") == "feel"]
         feels.sort(key=lambda b: b.get("metadata", {}).get("created", ""), reverse=True)
         if not feels:

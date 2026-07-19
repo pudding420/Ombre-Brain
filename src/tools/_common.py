@@ -532,6 +532,8 @@ def is_importance_audit_candidate(
         return False
     if parse_bool(metadata.get("dont_surface"), default=False):
         return False
+    if parse_bool(metadata.get("sealed"), default=False):
+        return False
     if is_terminal_memory_metadata(metadata):
         return False
     bucket_type = str(metadata.get("type") or "dynamic").strip().lower()
@@ -671,6 +673,8 @@ async def merge_or_create(
     meaning: str = "",
     media: list | str | None = None,
     test_data: bool = False,
+    trigger_date: str = "",
+    skip_merge: bool = False,
 ) -> Tuple[str, bool, str]:
     """
     检查是否有相似桶可合并，有则合并，无则新建。返回 (桶ID或名称, 是否合并, embed警告信息)。
@@ -696,7 +700,8 @@ async def merge_or_create(
             valence=valence, arousal=arousal, name=name, raw_merge=raw_merge,
             why_remembered=why_remembered, source_tool=source_tool,
             grow_batch_id=grow_batch_id, meaning=meaning, media=media,
-            test_data=test_data,
+            test_data=test_data, trigger_date=trigger_date,
+            skip_merge=skip_merge,
         )
 
 
@@ -715,6 +720,8 @@ async def _merge_or_create_inner(
     meaning: str = "",
     media: list | str | None = None,
     test_data: bool = False,
+    trigger_date: str = "",
+    skip_merge: bool = False,
 ) -> Tuple[str, bool, str]:
     """实际的 search→merge/create 逻辑，由 merge_or_create 在 Lock 保护下调用。"""
     exact_storage_match = False
@@ -742,7 +749,8 @@ async def _merge_or_create_inner(
 
     merge_threshold = rt.config.get("merge_threshold") or 75
     if (
-        not test_data
+        not skip_merge
+        and not test_data
         and existing
         and existing[0].get("score", 0) > merge_threshold
     ):
@@ -915,6 +923,7 @@ async def _merge_or_create_inner(
             meaning=meaning,
             media=media,
             test_data=test_data,
+            trigger_date=trigger_date,
             # hold 的铁律：正文优先落盘。打标/embedding 可降级，但绝不压缩或撤销记忆。
             allow_embedding_fallback=(raw_merge and source_tool == "hold"),
         )

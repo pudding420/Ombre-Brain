@@ -23,7 +23,7 @@ breath 是「我睁眼看看自己记得什么」。这个文件根据参数把�
 - 不做权限校验，MCP 调用方默认是模型自身
 
 对外暴露：dispatch(query, max_tokens, domain, valence, arousal, max_results,
-                   importance_min, tags, catalog) → str
+                   importance_min, tags, catalog, include_sealed) → str
 ========================================
 """
 
@@ -48,6 +48,7 @@ async def dispatch(
     importance_min: Optional[int] = -1,
     tags: Optional[str] = "",
     catalog: Optional[bool] = False,
+    include_sealed: Optional[bool] = False,
 ) -> str:
     # --- Null-safe coercion ---
     query = "" if query is None else str(query)
@@ -65,6 +66,8 @@ async def dispatch(
     tags = "" if tags is None else str(tags)
     if catalog is None:
         catalog = False
+    if include_sealed is None:
+        include_sealed = False
 
     query_err = check_query_size(query)
     if query_err:
@@ -85,6 +88,7 @@ async def dispatch(
         "importance_min": importance_min,
         "tags": tags,
         "catalog": catalog,
+        "include_sealed": include_sealed,
     })
     await rt.decay_engine.ensure_started()
 
@@ -93,7 +97,10 @@ async def dispatch(
     # 再 breath(query=...) 精准拉取正文。
     if catalog:
         domain_filter = [d.strip() for d in domain.split(",") if d.strip()]
-        return await surface_catalog(domain_filter=domain_filter or None)
+        return await surface_catalog(
+            domain_filter=domain_filter or None,
+            include_sealed=bool(include_sealed),
+        )
 
     surfacing_cfg = rt.config.get("surfacing", {}) or {}
     default_results = int(surfacing_cfg.get("breath_max_results") or 20)
@@ -113,7 +120,10 @@ async def dispatch(
 
     # --- Feel 通道优先：即使无 query 也直接拉 feel ---
     if domain.strip().lower() == "feel":
-        return await surface_feels(max_tokens=max_tokens)
+        return await surface_feels(
+            max_tokens=max_tokens,
+            include_sealed=bool(include_sealed),
+        )
 
     # --- importance_min 模式：跳过语义，按 importance 降序 ---
     if importance_min >= 1:
@@ -121,6 +131,7 @@ async def dispatch(
             importance_min=importance_min,
             max_tokens=max_tokens,
             tag_filter=tag_filter,
+            include_sealed=bool(include_sealed),
         )
 
     # --- 无 query：浮现模式 ---
@@ -129,6 +140,7 @@ async def dispatch(
             max_results=max_results,
             max_tokens=max_tokens,
             tag_filter=tag_filter,
+            include_sealed=bool(include_sealed),
         )
 
     # --- 有 query：检索模式 ---
@@ -140,4 +152,5 @@ async def dispatch(
         valence=valence,
         arousal=arousal,
         tag_filter=tag_filter,
+        include_sealed=bool(include_sealed),
     )

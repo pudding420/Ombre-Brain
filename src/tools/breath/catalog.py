@@ -30,10 +30,16 @@ _SECTIONS = [
 ]
 
 
-async def surface_catalog(domain_filter: list[str] | None = None) -> str:
+async def surface_catalog(
+    domain_filter: list[str] | None = None,
+    include_sealed: bool = False,
+) -> str:
     """返回全部记忆桶的紧凑目录。每桶一行：名称 | 域 | 重要度。"""
     try:
-        buckets = await rt.bucket_mgr.list_all(include_archive=False)
+        buckets = await rt.bucket_mgr.list_all(
+            include_archive=False,
+            include_sealed=include_sealed,
+        )
     except Exception as e:
         return f"获取记忆目录失败: {e}"
 

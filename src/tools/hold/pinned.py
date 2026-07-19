@@ -34,6 +34,7 @@ async def store_pinned(
     why_remembered: str,
     meaning: str = "",
     media: list | None = None,
+    trigger_date: str = "",
 ) -> str:
     try:
         analysis = await rt.dehydrator.analyze(content)
@@ -77,5 +78,6 @@ async def store_pinned(
             allow_embedding_fallback=True,
             meaning=meaning,
             media=media,
+            trigger_date=trigger_date,
         )
     return f"📌钉选→{bucket_id} {','.join(str(d) for d in domain if d is not None)}"

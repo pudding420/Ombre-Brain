@@ -62,12 +62,17 @@ async def anchor_release(bucket_id: str) -> str:
     return f"我把它从 anchor 移开了。它会重新参与默认浮现。当前 {result['count']}/{result['limit']}。"
 
 
-async def pulse(include_archive: Optional[bool] = False) -> str:
+async def pulse(
+    include_archive: Optional[bool] = False,
+    include_sealed: Optional[bool] = False,
+) -> str:
     if include_archive is None:
         include_archive = False
+    if include_sealed is None:
+        include_sealed = False
     await rt.decay_engine.ensure_started()
     try:
-        stats = await rt.bucket_mgr.get_stats()
+        stats = await rt.bucket_mgr.get_stats(include_sealed=bool(include_sealed))
     except Exception as e:
         return f"获取系统状态失败: {e}"
 
@@ -105,7 +110,10 @@ async def pulse(include_archive: Optional[bool] = False) -> str:
                 + "\n"
             )
         if ee and getattr(ee, "enabled", False):
-            disk_buckets = await rt.bucket_mgr.list_all(include_archive=True)
+            disk_buckets = await rt.bucket_mgr.list_all(
+                include_archive=True,
+                include_sealed=bool(include_sealed),
+            )
             disk_ids = {
                 b["id"] for b in disk_buckets
                 if not (b.get("metadata") or {}).get("deleted_at")
@@ -125,7 +133,10 @@ async def pulse(include_archive: Optional[bool] = False) -> str:
         rt.logger.warning(f"pulse index/storage drift check failed: {e}")
 
     try:
-        buckets = await rt.bucket_mgr.list_all(include_archive=include_archive)
+        buckets = await rt.bucket_mgr.list_all(
+            include_archive=include_archive,
+            include_sealed=bool(include_sealed),
+        )
     except Exception as e:
         return status + f"\n列出记忆桶失败: {e}"
 

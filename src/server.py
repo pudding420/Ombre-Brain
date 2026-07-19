@@ -63,6 +63,7 @@ from tools import trace as _t_trace
 from tools import anchor as _t_anchor
 from tools import plan as _t_plan
 from tools import dream as _t_dream
+from tools import boot as _t_boot
 from tools import i as _t_i
 
 # --- Load config & init logging / 加载配置 & 初始化日志 ---
@@ -479,7 +480,8 @@ async def _with_notice(coro: Awaitable[str], op: str = "", args: dict | None = N
             notice = _pop_deletion_notice()
         except Exception:
             pass
-        return (notice + err_str + extras) if notice else (err_str + extras)
+        error_body = (notice + err_str + extras) if notice else (err_str + extras)
+        return _append_seal_field(error_body, op)
     # 正常路径
     if op:
         _log_op_ok(op, result)
@@ -489,7 +491,38 @@ async def _with_notice(coro: Awaitable[str], op: str = "", args: dict | None = N
         extras = ""
     notice = _pop_deletion_notice()
     body = (notice + result) if notice else result
-    return body + extras if extras else body
+    if extras:
+        body += extras
+    return _append_seal_field(body, op)
+
+
+_SEAL_OPS = {
+    "breath",
+    "breath_search",
+    "breath_advanced",
+    "dream",
+    "pulse",
+    "letter_read",
+    "I",
+    "boot",
+}
+_SEAL_MISSING = "__SEAL_MISSING__"
+
+
+def _seal_value() -> str:
+    return (os.environ.get("OMBRE_SEAL_PHRASE") or "").strip() or _SEAL_MISSING
+
+
+def _append_seal_field(body: str, op: str = "") -> str:
+    if op not in _SEAL_OPS:
+        return body
+    return f"{body}\n\nseal: {json_escape(_seal_value())}"
+
+
+def json_escape(value: str) -> str:
+    import json
+
+    return json.dumps(value, ensure_ascii=False)
 
 
 # =============================================================
@@ -540,19 +573,22 @@ async def breath(
     importance_min: Optional[int] = -1,
     tags: Optional[str] = "",
     catalog: Optional[bool] = False,
+    include_sealed: Optional[bool] = False,
 ) -> str:
-    """无参数,睁眼看看自己记得什么:返回权重最高的未解决记忆 + 置顶核心准则。0 参数是刻意设计——claude.ai 按需加载工具时会跳过参数复杂的工具,拆成 0 参数才能保证每次对话自动浮现,不用手动触发。要按关键词找记忆用 breath_search(query=...);要用 catalog/tags/importance_min/valence/arousal/max_tokens 等高级模式用 breath_advanced(...)。"""
+    """无参数,睁眼看看自己记得什么:返回权重最高的未解决记忆 + 置顶核心准则。封存 sealed 桶默认整条隐藏; include_sealed=True 才允许返回。0 参数是刻意设计——claude.ai 按需加载工具时会跳过参数复杂的工具,拆成 0 参数才能保证每次对话自动浮现,不用手动触发。要按关键词找记忆用 breath_search(query=...);要用 catalog/tags/importance_min/valence/arousal/max_tokens/include_sealed 等高级模式用 breath_advanced(...)。"""
     return await _with_notice(
         _t_breath.dispatch(
             query=query, max_tokens=max_tokens, domain=domain,
             valence=valence, arousal=arousal, max_results=max_results,
             importance_min=importance_min, tags=tags, catalog=catalog,
+            include_sealed=include_sealed,
         ),
         op="breath",
         args={
             "query": query, "max_tokens": max_tokens, "domain": domain,
             "valence": valence, "arousal": arousal, "max_results": max_results,
             "importance_min": importance_min, "tags": tags, "catalog": catalog,
+            "include_sealed": include_sealed,
         },
     )
 
@@ -588,12 +624,23 @@ async def breath_search(
     query: str,
     domain: Optional[str] = "",
     max_results: Optional[int] = 0,
+    include_sealed: Optional[bool] = False,
 ) -> str:
-    """按关键词/语义检索记忆桶,融合关键词/BM25+语义检索,向量不可用时明确提示并退回关键词检索。命中后逐字返回桶内当前 content，不调用 LLM 摘要/改写。domain 逗号分隔,按主题域预筛。max_results=返回条数上限(默认 config.surfacing.breath_max_results,fallback 20,最大 50)。需要 tags/importance_min/valence/arousal/max_tokens/catalog 等更多过滤维度用 breath_advanced(...)。"""
+    """按关键词/语义检索记忆桶,融合关键词/BM25+语义检索,向量不可用时明确提示并退回关键词检索。封存 sealed 桶默认整条隐藏; include_sealed=True 才允许返回。命中后逐字返回桶内当前 content，不调用 LLM 摘要/改写。domain 逗号分隔,按主题域预筛。max_results=返回条数上限(默认 config.surfacing.breath_max_results,fallback 20,最大 50)。需要 tags/importance_min/valence/arousal/max_tokens/catalog 等更多过滤维度用 breath_advanced(...)。"""
     return await _with_notice(
-        _t_breath.dispatch(query=query, domain=domain, max_results=max_results),
+        _t_breath.dispatch(
+            query=query,
+            domain=domain,
+            max_results=max_results,
+            include_sealed=include_sealed,
+        ),
         op="breath_search",
-        args={"query": query, "domain": domain, "max_results": max_results},
+        args={
+            "query": query,
+            "domain": domain,
+            "max_results": max_results,
+            "include_sealed": include_sealed,
+        },
     )
 
 
@@ -608,19 +655,22 @@ async def breath_advanced(
     importance_min: Optional[int] = -1,
     tags: Optional[str] = "",
     catalog: Optional[bool] = False,
+    include_sealed: Optional[bool] = False,
 ) -> str:
-    """breath 的完整参数版,给需要精细控制的场景用(日常用 breath()/breath_search() 就够了)。不传 query=返回权重最高的未解决记忆;传 query=融合关键词/BM25+语义检索，向量不可用时明确提示并退回关键词检索。命中后逐字返回桶内当前 content，不调用 LLM 摘要/改写；max_tokens 不足时整桶省略，绝不截断正文。catalog=True=目录模式:只返回每桶一行元数据(名称|域|重要度,0 LLM 调用,最省 token),适合开新对话先看目录再 breath_search(query=...) 精准拉取,可配 domain 过滤。max_tokens=单次返回总 token 上限(默认 config.surfacing.breath_max_tokens,fallback 10000)。domain 逗号分隔,valence/arousal 0~1(-1 忽略)。max_results=返回条数上限(默认 config.surfacing.breath_max_results,fallback 20,最大 50)。importance_min>=1=跳过语义检索,按重要度降序返回最多 20 条高重要度记忆。tags 逗号分隔,AND 过滤;tags=\"feel\" 或 \"__feel__\" 等价于 domain=\"feel\",返回所有 feel 类记忆。"""
+    """breath 的完整参数版,给需要精细控制的场景用(日常用 breath()/breath_search() 就够了)。封存 sealed 桶默认整条隐藏; include_sealed=True 才允许返回。不传 query=返回权重最高的未解决记忆;传 query=融合关键词/BM25+语义检索，向量不可用时明确提示并退回关键词检索。命中后逐字返回桶内当前 content，不调用 LLM 摘要/改写；max_tokens 不足时整桶省略，绝不截断正文。catalog=True=目录模式:只返回每桶一行元数据(名称|域|重要度,0 LLM 调用,最省 token),适合开新对话先看目录再 breath_search(query=...) 精准拉取,可配 domain 过滤。max_tokens=单次返回总 token 上限(默认 config.surfacing.breath_max_tokens,fallback 10000)。domain 逗号分隔,valence/arousal 0~1(-1 忽略)。max_results=返回条数上限(默认 config.surfacing.breath_max_results,fallback 20,最大 50)。importance_min>=1=跳过语义检索,按重要度降序返回最多 20 条高重要度记忆。tags 逗号分隔,AND 过滤;tags=\"feel\" 或 \"__feel__\" 等价于 domain=\"feel\",返回所有 feel 类记忆。"""
     return await _with_notice(
         _t_breath.dispatch(
             query=query, max_tokens=max_tokens, domain=domain,
             valence=valence, arousal=arousal, max_results=max_results,
             importance_min=importance_min, tags=tags, catalog=catalog,
+            include_sealed=include_sealed,
         ),
         op="breath_advanced",
         args={
             "query": query, "max_tokens": max_tokens, "domain": domain,
             "valence": valence, "arousal": arousal, "max_results": max_results,
             "importance_min": importance_min, "tags": tags, "catalog": catalog,
+            "include_sealed": include_sealed,
         },
     )
 
@@ -639,14 +689,16 @@ async def hold(
     meaning: Optional[str] = "",
     media: Optional[list | str] = None,
     test_data: Optional[bool] = False,
+    trigger_date: Optional[str] = "",
 ) -> str:
-    """仅在对话中已明确决定“这段内容值得成为长期记忆”时调用；不要因普通聊天、猜测或工具名称联想而自行调用。存入一条一句话级记忆，content 必须保留原意和事实，不得先改写成摘要；OB 的 hold 路径也绝不会压缩正文。系统优先自动打标，API 不可用时使用本地中性元数据继续逐字保存。tags 逗号分隔,importance 1-10。pinned=True=标记为永久核心,不衰减不合并。feel=True=存为感受类记忆(不参与普通浮现,仅通过 feel 检索读取)。source_bucket=正在消化的原始记忆桶 ID,会被标为已消化以加速淡化。why_remembered=记录原因(可选,自由文本,仅用于展示不计分)。meaning=可选,这条记忆为什么值得被想起——不是摘要,是我自己的话,只在真正觉得有重量时才写,不必每次都写。每次传入的是新增的一条,系统自动追加到该桶的 meaning 列表,不会覆盖已有的。media=可选,可传服务器可读的单个临时路径，或列表；列表项使用 path，或使用 data_base64+filename，如 [{"data_base64":"...","filename":"photo.png","type":"image/png"}]。媒体会先复制到 OB 持久媒体目录，Markdown 只记录稳定路径；无法读取的临时路径会明确报错，绝不保存失效引用。"""
+    """仅在对话中已明确决定“这段内容值得成为长期记忆”时调用；不要因普通聊天、猜测或工具名称联想而自行调用。存入一条一句话级记忆，content 必须保留原意和事实，不得先改写成摘要；OB 的 hold 路径也绝不会压缩正文。系统优先自动打标，API 不可用时使用本地中性元数据继续逐字保存。tags 逗号分隔,importance 1-10。trigger_date=可选 YYYY-MM-DD,用于未来/到期浮现。pinned=True=标记为永久核心,不衰减不合并。feel=True=存为感受类记忆(不参与普通浮现,仅通过 feel 检索读取)。source_bucket=正在消化的原始记忆桶 ID,会被标为已消化以加速淡化。why_remembered=记录原因(可选,自由文本,仅用于展示不计分)。meaning=可选,这条记忆为什么值得被想起——不是摘要,是我自己的话,只在真正觉得有重量时才写,不必每次都写。每次传入的是新增的一条,系统自动追加到该桶的 meaning 列表,不会覆盖已有的。media=可选,可传服务器可读的单个临时路径，或列表；列表项使用 path，或使用 data_base64+filename，如 [{"data_base64":"...","filename":"photo.png","type":"image/png"}]。媒体会先复制到 OB 持久媒体目录，Markdown 只记录稳定路径；无法读取的临时路径会明确报错，绝不保存失效引用。"""
     return await _with_notice(
         _t_hold.dispatch(
             content=content, tags=tags, importance=importance,
             pinned=pinned, feel=feel, source_bucket=source_bucket,
             valence=valence, arousal=arousal, why_remembered=why_remembered,
             meaning=meaning, media=media, test_data=test_data,
+            trigger_date=trigger_date,
         ),
         op="hold",
         args={
@@ -656,6 +708,7 @@ async def hold(
             "why_len": len(why_remembered or ""), "meaning_len": len(meaning or ""),
             "media_count": len(media or []),
             "test_data": bool(test_data),
+            "trigger_date": trigger_date,
         },
     )
 
@@ -694,6 +747,9 @@ async def trace(
     meaning_replace: Optional[list] = None,
     media_append: Optional[list | str] = None,
     media_replace: Optional[list | str] = None,
+    sealed: Optional[int] = -1,
+    trigger_date: Optional[str] = "",
+    trigger_handled: Optional[int] = -1,
     hard_delete: Optional[bool] = False,
     delete_reason: Optional[str] = "",
     old_str: Optional[str] = "",
@@ -706,6 +762,10 @@ async def trace(
     old_str/new_str 会在完整原文中做唯一、逐字的局部替换（new_str 可为空以删除），
     两种方式都会重建 embedding，且不能同时使用。status/weight 用于 plan；dont_surface 控制日常浮现；
     why_remembered、meaning_append/replace、media_append/replace 更新相应元数据。
+    sealed=1 封存整条桶(默认从检索/列表/浮现里隐藏,并自动取消 pinned/anchor);
+    sealed=0 解封。sealed 与 pinned 互斥。
+    trigger_date=YYYY-MM-DD 设置/替换触发日期; trigger_date="\\clear" 清除;
+    trigger_handled=1 标记已处理(不再在今日浮现重复出现),0 重新待处理。
 
     删除边界：delete=True 只会把 Markdown 移入 archive 并标记 deleted_at，不会
     物理抹除。hard_delete=True 仅用于清理创建时明确标记 test_data=True 的测试桶，
@@ -721,6 +781,9 @@ async def trace(
             dont_surface=dont_surface, why_remembered=why_remembered,
             meaning_append=meaning_append, meaning_replace=meaning_replace,
             media_append=media_append, media_replace=media_replace,
+            sealed=sealed,
+            trigger_date=trigger_date,
+            trigger_handled=trigger_handled,
             hard_delete=hard_delete, delete_reason=delete_reason,
             old_str=old_str, new_str=new_str,
         ),
@@ -731,6 +794,9 @@ async def trace(
             "tags": tags, "resolved": resolved, "pinned": pinned, "digested": digested,
             "content_len": len(content or ""), "delete": delete, "status": status,
             "hard_delete": hard_delete,
+            "sealed": sealed,
+            "trigger_date": trigger_date,
+            "trigger_handled": trigger_handled,
             "delete_reason_len": len(str(delete_reason or "")),
             "old_str_len": len(str(old_str or "")),
             "new_str_len": len(str(new_str or "")) if new_str is not None else 0,
@@ -786,12 +852,21 @@ async def release(bucket_id: str) -> str:
 
 
 @mcp_extra.tool()
-async def pulse(include_archive: Optional[bool] = False) -> str:
-    """返回记忆系统状态摘要:固化/动态/归档/feel/plan/letter 数量、总占用、衰减引擎运行状态,以及所有桶的摘要列表。include_archive=True 同时返回归档区。"""
+async def pulse(
+    include_archive: Optional[bool] = False,
+    include_sealed: Optional[bool] = False,
+) -> str:
+    """返回记忆系统状态摘要:固化/动态/归档/feel/plan/letter 数量、总占用、衰减引擎运行状态,以及所有桶的摘要列表。封存 sealed 桶默认整条隐藏且不计数; include_sealed=True 才显示。include_archive=True 同时返回归档区。"""
     return await _with_notice(
-        _t_anchor.pulse(include_archive=include_archive),
+        _t_anchor.pulse(
+            include_archive=include_archive,
+            include_sealed=include_sealed,
+        ),
         op="pulse",
-        args={"include_archive": include_archive},
+        args={
+            "include_archive": include_archive,
+            "include_sealed": include_sealed,
+        },
     )
 
 
@@ -849,17 +924,20 @@ async def letter_read(
     author: Optional[str] = "",
     date_from: Optional[str] = "",
     date_to: Optional[str] = "",
+    include_sealed: Optional[bool] = False,
 ) -> str:
-    """检索历史信件。query=语义检索(可选);author 按署名过滤(\"user\"=用户侧,\"ai\"=AI 侧,也可传具体署名字符串);date_from/date_to=ISO 日期范围(可选)。无 query 时按时间倒序返回最近 limit 封。返回完整原文,不压缩。"""
+    """检索历史信件。query=语义检索(可选);author 按署名过滤(\"user\"=用户侧,\"ai\"=AI 侧,也可传具体署名字符串);date_from/date_to=ISO 日期范围(可选)。无 query 时按时间倒序返回最近 limit 封。封存 sealed 信件默认隐藏; include_sealed=True 才显示。返回完整原文,不压缩。"""
     return await _with_notice(
         _t_plan.letter_read(
             query=query, limit=limit, author=author,
             date_from=date_from, date_to=date_to,
+            include_sealed=include_sealed,
         ),
         op="letter_read",
         args={
             "query": query, "limit": limit, "author": author,
             "date_from": date_from, "date_to": date_to,
+            "include_sealed": include_sealed,
         },
     )
 
@@ -870,25 +948,76 @@ async def I(
     aspect: Optional[str] = "",
     read: Optional[bool] = False,
     limit: Optional[int] = 20,
+    include_sealed: Optional[bool] = False,
 ) -> str:
-    """记录或读取自我认知条目。content=要记录的自我认知内容(空=进入读取模式)。aspect=维度:nature(本质)/values(看重的)/patterns(规律)/limits(局限)/becoming(变化方向)/uncertainty(不确定的)/stance(立场)(可选)。read=True=读取所有已积累条目。limit=返回条数上限(默认 20)。条目不参与普通 breath/dream，SessionStart 时自动附最近 3 条。"""
+    """记录或读取自我认知条目。content=要记录的自我认知内容(空=进入读取模式)。aspect=维度:nature(本质)/values(看重的)/patterns(规律)/limits(局限)/becoming(变化方向)/uncertainty(不确定的)/stance(立场)(可选)。read=True=读取所有已积累条目。limit=返回条数上限(默认 20)。封存 sealed 条目默认隐藏; include_sealed=True 才显示。条目不参与普通 breath/dream，SessionStart 时自动附最近 3 条。"""
     return await _with_notice(
-        _t_i.dispatch(content=content, aspect=aspect, read=read, limit=limit),
+        _t_i.dispatch(
+            content=content,
+            aspect=aspect,
+            read=read,
+            limit=limit,
+            include_sealed=include_sealed,
+        ),
         op="I",
-        args={"content_len": len(content or ""), "aspect": aspect, "read": read, "limit": limit},
+        args={
+            "content_len": len(content or ""),
+            "aspect": aspect,
+            "read": read,
+            "limit": limit,
+            "include_sealed": include_sealed,
+        },
     )
 
 
 @mcp.tool()
-async def dream(window_hours: Optional[int] = 48) -> str:
+async def boot(
+    max_tokens: Optional[int] = 12000,
+    pinned_chars: Optional[int] = 2000,
+    mailbox_message: Optional[str] = "",
+    feel_min_age_days: Optional[int] = 7,
+    include_sealed: Optional[bool] = False,
+) -> str:
+    """一键开机:返回钉选桶摘要、最近归档/会话摘要、全库未完结待办、信箱最新留言、随机较早感受回声、今日/逾期 trigger_date 浮现,末尾附 seal。max_tokens=总预算(默认 12000); pinned_chars=每条钉选桶正文截断上限(默认 2000,短桶完整显示); mailbox_message=可选,写给下一个窗口的留言并独立存储; feel_min_age_days=感受回声最小年龄天数(默认 7); include_sealed=True 才允许封存桶出现在 boot。"""
+    return await _with_notice(
+        _t_boot.dispatch(
+            max_tokens=max_tokens,
+            pinned_chars=pinned_chars,
+            mailbox_message=mailbox_message,
+            feel_min_age_days=feel_min_age_days,
+            include_sealed=include_sealed,
+        ),
+        op="boot",
+        args={
+            "max_tokens": max_tokens,
+            "pinned_chars": pinned_chars,
+            "mailbox_message_len": len(mailbox_message or ""),
+            "feel_min_age_days": feel_min_age_days,
+            "include_sealed": include_sealed,
+        },
+    )
+
+
+@mcp.tool()
+async def dream(
+    window_hours: Optional[int] = 48,
+    include_sealed: Optional[bool] = False,
+) -> str:
     """读取最近 window_hours（默认 48h）内有变动的所有记忆桶,用于回顾与消化。
     每个桶返回其在窗口内的最新内容（按 last_active 取）,完整正文不截断。
+    封存 sealed 桶默认整条隐藏; include_sealed=True 才允许进入回顾。
     可据此操作：放下的 → trace(resolved=1) 沉底；有沉淀的 → hold(feel=True, source_bucket=...) 记录；无沉淀则不操作。
     候选桶超过 40 时按 decay_engine.calculate_score() 排序取前 40，避免一次返回过多。"""
     return await _with_notice(
-        _t_dream.dispatch(window_hours=window_hours),
+        _t_dream.dispatch(
+            window_hours=window_hours,
+            include_sealed=include_sealed,
+        ),
         op="dream",
-        args={"window_hours": window_hours},
+        args={
+            "window_hours": window_hours,
+            "include_sealed": include_sealed,
+        },
     )
 
 
